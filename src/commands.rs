@@ -32,9 +32,7 @@ fn tokenize(input: &str) -> Result<Vec<String>> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;
-    let mut chars = input.chars().peekable();
-
-    while let Some(c) = chars.next() {
+    for c in input.chars() {
         match quote {
             Some(q) if c == q => {
                 quote = None;

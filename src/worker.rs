@@ -1,6 +1,8 @@
+use std::collections::VecDeque;
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, bail, Context, Result};
 use serde::Serialize;
@@ -19,6 +21,7 @@ pub struct WorkerClient {
     child: Child,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
+    stderr_tail: Arc<Mutex<VecDeque<String>>>,
     next_id: u64,
 }
 
@@ -81,11 +84,31 @@ impl WorkerClient {
             .stdout
             .take()
             .ok_or_else(|| anyhow!("Failed to open worker stdout"))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| anyhow!("Failed to open worker stderr"))?;
+
+        // Drain worker stderr continuously so the 64KB OS pipe buffer never deadlocks.
+        let stderr_tail = Arc::new(Mutex::new(VecDeque::with_capacity(30)));
+        let tail_ref = Arc::clone(&stderr_tail);
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Ok(mut q) = tail_ref.lock() {
+                    if q.len() >= 30 {
+                        q.pop_front();
+                    }
+                    q.push_back(line);
+                }
+            }
+        });
 
         Ok(Self {
             child,
             stdin,
             stdout: BufReader::new(stdout),
+            stderr_tail,
             next_id: 1,
         })
     }
@@ -107,7 +130,16 @@ impl WorkerClient {
             buf.clear();
             let n = self.stdout.read_line(&mut buf)?;
             if n == 0 {
-                bail!("Python ML worker exited unexpectedly.");
+                let tail = self
+                    .stderr_tail
+                    .lock()
+                    .map(|q| q.iter().cloned().collect::<Vec<_>>().join("\n"))
+                    .unwrap_or_default();
+                if tail.is_empty() {
+                    bail!("Python ML worker exited unexpectedly.");
+                } else {
+                    bail!("Python ML worker exited unexpectedly:\n{tail}");
+                }
             }
             let trimmed = buf.trim();
             if trimmed.is_empty() {

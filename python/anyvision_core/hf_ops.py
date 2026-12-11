@@ -279,8 +279,8 @@ def load_model(req_id: int, model_query: str, dtype_override: str | None = None)
         )
     else:
         device = "cpu"
-        # PyTorch CPU kernels often lack Half/fp16 implementations for LayerNorm/Conv2d
-        actual_dtype_str = "fp32" if target_dtype_str == "fp16" else target_dtype_str
+        # PyTorch CPU kernels often lack Half/bf16 implementations for LayerNorm/Conv2d
+        actual_dtype_str = "fp32"
         reason = (
             f"needs ~{est_vram_mb} MB > {gpu['free_mb']} MB free VRAM"
             if gpu["available"]
@@ -293,13 +293,17 @@ def load_model(req_id: int, model_query: str, dtype_override: str | None = None)
         )
 
     local_path = entry["local_path"]
+    if not Path(local_path).exists():
+        raise ValueError(
+            f"Cached files for '{entry['model_id']}' are missing at '{local_path}'. Run `/pull {entry['model_id']}` again."
+        )
     torch_dtype = DTYPE_MAP[actual_dtype_str]
 
     emit_progress(req_id, "loading", "Loading image processor and model weights...")
     processor = AutoImageProcessor.from_pretrained(local_path, local_files_only=True)
     model = AutoModelForImageClassification.from_pretrained(
         local_path,
-        torch_dtype=torch_dtype,
+        dtype=torch_dtype,
         local_files_only=True,
     )
     model.to(device)
