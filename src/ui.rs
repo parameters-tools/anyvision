@@ -2,7 +2,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, Color, ContentArrangement, Table};
+use comfy_table::{presets::UTF8_FULL, Cell, Color, ContentArrangement, Table};
 use crossterm::terminal;
 use dialoguer::{theme::ColorfulTheme, Select};
 use image::imageops::FilterType;
@@ -46,7 +46,7 @@ pub fn print_banner() {
 pub fn print_help() {
     let mut table = Table::new();
     table
-        .load_preset(UTF8_FULL_CONDENSED)
+        .load_preset(UTF8_FULL)
         .set_content_arrangement(ContentArrangement::Dynamic)
         .set_header(vec![
             Cell::new("Command").fg(Color::Cyan),
@@ -334,7 +334,7 @@ fn print_image_thumbnail(path: &str) {
 fn render_predictions_table(predictions: &[crate::protocol::Prediction]) {
     let mut table = Table::new();
     table
-        .load_preset(UTF8_FULL_CONDENSED)
+        .load_preset(UTF8_FULL)
         .set_content_arrangement(ContentArrangement::Dynamic)
         .set_header(vec![
             Cell::new("Rank").fg(Color::Cyan),
@@ -391,7 +391,7 @@ pub fn print_hit_result(res: &HitResult, compact: bool) {
     if compact && !res.results.is_empty() {
         let mut table = Table::new();
         table
-            .load_preset(UTF8_FULL_CONDENSED)
+            .load_preset(UTF8_FULL)
             .set_content_arrangement(ContentArrangement::Dynamic)
             .set_header(vec![
                 Cell::new("File").fg(Color::Cyan),
@@ -446,7 +446,7 @@ pub fn print_list_result(res: &ListResult) {
 
     let mut table = Table::new();
     table
-        .load_preset(UTF8_FULL_CONDENSED)
+        .load_preset(UTF8_FULL)
         .set_header(vec!["Status", "Model ID", "Alias", "Dtype", "Labels", "Size"]);
 
     for m in &res.models {
@@ -501,7 +501,7 @@ pub fn print_status_result(res: &StatusResult) {
 pub fn print_doctor_result(res: &DoctorResult) {
     let mut table = Table::new();
     table
-        .load_preset(UTF8_FULL_CONDENSED)
+        .load_preset(UTF8_FULL)
         .set_content_arrangement(ContentArrangement::Dynamic)
         .set_header(vec![
             Cell::new("Check").fg(Color::Cyan),
