@@ -15,8 +15,8 @@ use reedline::{
 
 use crate::commands::{parse_command, Command};
 use crate::protocol::{
-    DoctorResult, HitResult, InspectResult, ListResult, LoadResult, ModelEntry, PullResult,
-    StatusResult, WorkerCommand,
+    DeleteResult, DoctorResult, HitResult, InspectResult, ListResult, LoadResult, ModelEntry,
+    PullResult, StatusResult, WorkerCommand,
 };
 use crate::ui::{
     print_banner, print_bottom_rule, print_doctor_result, print_help, print_hit_result,
@@ -303,6 +303,32 @@ fn main() -> Result<()> {
                         })();
                         if let Err(e) = res {
                             eprintln!("\x1b[1;31mDoctor failed:\x1b[0m {e}");
+                        }
+                    }
+                    Command::Delete { model } => {
+                        let res = (|| -> Result<()> {
+                            let w = ensure_worker(&mut worker)?;
+                            let val = call_with_spinner(
+                                w,
+                                WorkerCommand::Delete {
+                                    model: model.clone(),
+                                },
+                                "Deleting model...",
+                            )?;
+                            let del: DeleteResult = serde_json::from_value(val)?;
+                            if del.was_loaded {
+                                prompt.active_model = None;
+                                prompt.active_device = None;
+                                prompt.active_vram_mb = None;
+                            }
+                            println!(
+                                "\x1b[1;32m✓ Deleted:\x1b[0m {} \x1b[2m(freed ~{:.1} MB)\x1b[0m",
+                                del.model_id, del.freed_mb
+                            );
+                            Ok(())
+                        })();
+                        if let Err(e) = res {
+                            eprintln!("\x1b[1;31mDelete failed:\x1b[0m {e}");
                         }
                     }
                     Command::Unload => {

@@ -25,6 +25,9 @@ pub enum WorkerCommand<'a> {
     List,
     Status,
     Doctor,
+    Delete {
+        model: String,
+    },
     Unload,
     Shutdown,
 }
@@ -163,6 +166,15 @@ pub struct DoctorResult {
     pub gpu: GpuInfo,
     pub registry_path: String,
     pub pulled_models: usize,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+pub struct DeleteResult {
+    pub model_id: String,
+    pub alias: String,
+    pub freed_mb: f64,
+    pub was_loaded: bool,
 }
 
 #[derive(Debug, Deserialize)]

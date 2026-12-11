@@ -19,6 +19,9 @@ pub enum Command {
     List,
     Status,
     Doctor,
+    Delete {
+        model: String,
+    },
     Unload,
     Help,
     Quit,
@@ -161,6 +164,14 @@ pub fn parse_command(input: &str) -> Result<Option<Command>> {
         "/list" => Ok(Some(Command::List)),
         "/status" => Ok(Some(Command::Status)),
         "/doctor" => Ok(Some(Command::Doctor)),
+        "/delete" => {
+            if args.len() != 1 {
+                bail!("Usage: /delete <model_name> (e.g. /delete vit-base-patch16-224)");
+            }
+            Ok(Some(Command::Delete {
+                model: args[0].clone(),
+            }))
+        }
         "/unload" => Ok(Some(Command::Unload)),
         "/help" => Ok(Some(Command::Help)),
         "/quit" | "/exit" => Ok(Some(Command::Quit)),
@@ -234,6 +245,17 @@ mod tests {
     #[test]
     fn parses_doctor() {
         assert_eq!(parse_command("/doctor").unwrap(), Some(Command::Doctor));
+    }
+
+    #[test]
+    fn parses_delete() {
+        assert_eq!(
+            parse_command("/delete vit-base-patch16-224").unwrap(),
+            Some(Command::Delete {
+                model: "vit-base-patch16-224".into()
+            })
+        );
+        assert!(parse_command("/delete").is_err());
     }
 
     #[test]

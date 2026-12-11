@@ -22,6 +22,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ("/list", "List locally pulled models"),
     ("/status", "Show currently loaded model and GPU/VRAM status"),
     ("/doctor", "Check Python worker, ML packages, GPU/CUDA, and local registry"),
+    ("/delete", "Delete a pulled model from local cache and registry"),
     ("/unload", "Unload the active model and free VRAM"),
     ("/help", "Show available commands"),
     ("/quit", "Exit anyvision"),
@@ -233,7 +234,7 @@ impl Completer for SlashCompleter {
             }
             let arg_start = space_idx + 1;
             return match cmd {
-                "/load" => complete_models(rest, arg_start, pos),
+                "/load" | "/delete" => complete_models(rest, arg_start, pos),
                 "/hit" => complete_paths(rest, arg_start, pos),
                 _ => Vec::new(),
             };

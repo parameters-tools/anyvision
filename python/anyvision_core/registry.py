@@ -30,6 +30,14 @@ def save_model_entry(model_id: str, entry: dict[str, Any]) -> None:
     _save_raw(data)
 
 
+def remove_model_entry(model_id: str) -> None:
+    data = _load_raw()
+    models = data.get("models", {})
+    if model_id in models:
+        del models[model_id]
+        _save_raw(data)
+
+
 def list_models() -> list[dict[str, Any]]:
     data = _load_raw()
     return list(data.get("models", {}).values())

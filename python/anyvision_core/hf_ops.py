@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import gc
 import json
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -20,7 +21,7 @@ from tqdm import tqdm as _BaseTqdm
 from transformers import AutoImageProcessor, AutoModelForImageClassification
 
 from .protocol import emit_progress
-from .registry import REGISTRY_PATH, list_models, resolve_model, save_model_entry
+from .registry import REGISTRY_PATH, list_models, remove_model_entry, resolve_model, save_model_entry
 
 DTYPE_MAP: dict[str, torch.dtype] = {
     "fp16": torch.float16,
@@ -509,4 +510,36 @@ def get_doctor() -> dict[str, Any]:
         "gpu": _gpu_info(),
         "registry_path": str(REGISTRY_PATH),
         "pulled_models": len(list_models()),
+    }
+
+
+def delete_model(req_id: int, model_query: str) -> dict[str, Any]:
+    """Delete a pulled model from disk cache and local registry (unloading first if active)."""
+    entry = resolve_model(model_query)
+    if entry is None:
+        raise ValueError(f"Model '{model_query}' not found in local registry.")
+
+    model_id = entry["model_id"]
+    was_loaded = STATE.model_id == model_id
+    if was_loaded:
+        emit_progress(req_id, "unload", f"Unloading active model '{model_id}'...")
+        STATE.unload()
+
+    local_path = Path(entry["local_path"])
+    # Hugging Face cache stores blobs under .../models--org--name/blobs while snapshot_download
+    # returns .../models--org--name/snapshots/<rev>. Delete the repo cache root to free all blobs.
+    target_to_delete = local_path
+    if local_path.parent.name == "snapshots" and local_path.parent.parent.name.startswith("models--"):
+        target_to_delete = local_path.parent.parent
+
+    if target_to_delete.exists():
+        emit_progress(req_id, "delete", f"Removing cached files at '{target_to_delete}'...")
+        shutil.rmtree(target_to_delete, ignore_errors=True)
+
+    remove_model_entry(model_id)
+    return {
+        "model_id": model_id,
+        "alias": entry.get("alias", model_id.split("/")[-1]),
+        "freed_mb": float(entry.get("download_mb", 0.0)),
+        "was_loaded": was_loaded,
     }

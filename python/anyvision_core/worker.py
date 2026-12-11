@@ -9,6 +9,7 @@ from typing import Any
 
 from .hf_ops import (
     STATE,
+    delete_model,
     get_doctor,
     get_list,
     get_status,
@@ -50,6 +51,9 @@ def handle_request(req: dict[str, Any]) -> bool:
             emit_ok(req_id, get_status())
         elif cmd == "doctor":
             emit_ok(req_id, get_doctor())
+        elif cmd == "delete":
+            data = delete_model(req_id, str(req["model"]))
+            emit_ok(req_id, data)
         elif cmd == "unload":
             was_loaded = STATE.unload()
             emit_ok(req_id, {"unloaded": was_loaded})

@@ -17,6 +17,7 @@ An interactive CLI & orchestrator for pulling, verifying, and running **Hugging 
   * **Directory batch**: Scans files (optionally `--recursive`), runs batched inference (`BATCH_SIZE = 16`), skips corrupted or unsupported files with warnings without crashing, and supports `--compact` for a single summary table.
   * **`--json`**: Exports results to `anyvision_hit_<timestamp>.json` or a custom file path.
 * **`/list`** — Instantly lists locally pulled models from `~/.anyvision/models.json` without starting the Python worker.
+* **`/delete <model_name>`** — Unloads the model if active, removes its cached Hugging Face weights from disk, and removes it from `~/.anyvision/models.json`.
 * **`/doctor`**, **`/status`**, **`/unload`**, **`/help`**, **`/quit`** — Inspect Python/ML packages & GPU health, active model state, free VRAM, or exit cleanly.
 
 ---
