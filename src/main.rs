@@ -3,15 +3,15 @@ mod protocol;
 mod ui;
 mod worker;
 
-use anyhow::Result;
-use reedline::{
-    default_emacs_keybindings, ColumnarMenu, Emacs, KeyCode, KeyModifiers, MenuBuilder, Reedline,
-    ReedlineEvent, ReedlineMenu, Signal,
-};
-
 use std::collections::HashMap;
+use std::time::Duration;
 
-use std::io::Write;
+use anyhow::Result;
+use indicatif::{ProgressBar, ProgressStyle};
+use reedline::{
+    default_emacs_keybindings, ColumnarMenu, Emacs, FileBackedHistory, KeyCode, KeyModifiers,
+    MenuBuilder, Reedline, ReedlineEvent, ReedlineMenu, Signal,
+};
 
 use crate::commands::{parse_command, Command};
 use crate::protocol::{
@@ -65,29 +65,44 @@ fn ensure_worker(worker: &mut Option<WorkerClient>) -> Result<&mut WorkerClient>
     Ok(worker.as_mut().expect("worker initialized"))
 }
 
-fn progress_printer(stage: &str, msg: &str) {
-    if stage == "download_pct" {
-        let parts: Vec<&str> = msg.splitn(4, '|').collect();
-        if parts.len() == 4 {
-            let pct: usize = parts[0].parse().unwrap_or(0).min(100);
-            let filled = (pct * 24) / 100;
-            let bar = format!("{}{}", "█".repeat(filled), "░".repeat(24 - filled));
-            print!(
-                "\r  \x1b[36m[downloading]\x1b[0m [{bar}] {:3}% ({}/{} MB) {}   ",
-                pct, parts[1], parts[2], parts[3]
-            );
-            let _ = std::io::stdout().flush();
-            if pct >= 100 {
-                println!();
+fn call_with_spinner(
+    worker: &mut WorkerClient,
+    cmd: WorkerCommand<'_>,
+    initial_msg: &str,
+) -> Result<serde_json::Value> {
+    let pb = ProgressBar::new_spinner();
+    pb.set_style(
+        ProgressStyle::with_template("  {spinner:.cyan} {msg}")
+            .unwrap_or_else(|_| ProgressStyle::default_spinner()),
+    );
+    pb.set_message(initial_msg.to_string());
+    pb.enable_steady_tick(Duration::from_millis(80));
+
+    let res = worker.call(cmd, |stage, msg| {
+        if stage == "download_pct" {
+            let parts: Vec<&str> = msg.splitn(4, '|').collect();
+            if parts.len() == 4 {
+                let pct: usize = parts[0].parse().unwrap_or(0).min(100);
+                let filled = (pct * 20) / 100;
+                let bar = format!("{}{}", "█".repeat(filled), "░".repeat(20 - filled));
+                pb.set_message(format!(
+                    "[downloading] [{bar}] {:3}% ({}/{} MB) {}",
+                    pct, parts[1], parts[2], parts[3]
+                ));
+                return;
             }
-            return;
         }
-    }
-    if stage == "warn" {
-        println!("  \x1b[33m[{stage}]\x1b[0m {msg}");
-    } else {
-        println!("  \x1b[36m[{stage}]\x1b[0m {msg}");
-    }
+        if stage == "warn" {
+            pb.suspend(|| {
+                println!("  \x1b[33m[warn]\x1b[0m {msg}");
+            });
+        } else {
+            pb.set_message(format!("[{stage}] {msg}"));
+        }
+    });
+
+    pb.finish_and_clear();
+    res
 }
 
 fn build_editor() -> Reedline {
@@ -102,10 +117,20 @@ fn build_editor() -> Reedline {
         ]),
     );
 
-    Reedline::create()
+    let mut editor = Reedline::create()
         .with_completer(Box::new(SlashCompleter))
         .with_menu(ReedlineMenu::EngineCompleter(completion_menu))
-        .with_edit_mode(Box::new(Emacs::new(keybindings)))
+        .with_edit_mode(Box::new(Emacs::new(keybindings)));
+
+    if let Some(home) = dirs::home_dir() {
+        let dir = home.join(".anyvision");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(history) = FileBackedHistory::with_file(500, dir.join("history.txt")) {
+            editor = editor.with_history(Box::new(history));
+        }
+    }
+
+    editor
 }
 
 fn main() -> Result<()> {
@@ -115,6 +140,7 @@ fn main() -> Result<()> {
     let mut prompt = TwoLinePrompt {
         active_model: None,
         active_device: None,
+        active_vram_mb: None,
     };
     let mut worker: Option<WorkerClient> = None;
 
@@ -144,21 +170,23 @@ fn main() -> Result<()> {
                     Command::Pull { model_id } => {
                         let res = (|| -> Result<()> {
                             let w = ensure_worker(&mut worker)?;
-                            let val = w.call(
+                            let val = call_with_spinner(
+                                w,
                                 WorkerCommand::Inspect {
                                     model_id: &model_id,
                                 },
-                                progress_printer,
+                                "Inspecting Hugging Face Hub...",
                             )?;
                             let info: InspectResult = serde_json::from_value(val)?;
                             let dtype = prompt_format_choice(&info)?;
 
-                            let pull_val = w.call(
+                            let pull_val = call_with_spinner(
+                                w,
                                 WorkerCommand::Pull {
                                     model_id: &model_id,
                                     dtype: &dtype,
                                 },
-                                progress_printer,
+                                "Downloading model...",
                             )?;
                             let pulled: PullResult = serde_json::from_value(pull_val)?;
                             println!(
@@ -178,16 +206,18 @@ fn main() -> Result<()> {
                     Command::Load { model, dtype } => {
                         let res = (|| -> Result<()> {
                             let w = ensure_worker(&mut worker)?;
-                            let val = w.call(
+                            let val = call_with_spinner(
+                                w,
                                 WorkerCommand::Load {
                                     model: &model,
                                     dtype: dtype.as_deref(),
                                 },
-                                progress_printer,
+                                "Checking VRAM & loading model...",
                             )?;
                             let loaded: LoadResult = serde_json::from_value(val)?;
                             prompt.active_model = Some(loaded.model_id.clone());
                             prompt.active_device = Some(loaded.device.clone());
+                            prompt.active_vram_mb = Some(loaded.vram_mb);
                             print_load_result(&loaded);
                             Ok(())
                         })();
@@ -204,13 +234,14 @@ fn main() -> Result<()> {
                     } => {
                         let res = (|| -> Result<()> {
                             let w = ensure_worker(&mut worker)?;
-                            let val = w.call(
+                            let val = call_with_spinner(
+                                w,
                                 WorkerCommand::Hit {
                                     file_path: &file_path,
                                     top_n,
                                     recursive,
                                 },
-                                progress_printer,
+                                "Running inference...",
                             )?;
                             let hit: HitResult = serde_json::from_value(val)?;
                             print_hit_result(&hit, compact);
@@ -253,7 +284,7 @@ fn main() -> Result<()> {
                     Command::Status => {
                         let res = (|| -> Result<()> {
                             let w = ensure_worker(&mut worker)?;
-                            let val = w.call(WorkerCommand::Status, progress_printer)?;
+                            let val = call_with_spinner(w, WorkerCommand::Status, "Checking status...")?;
                             let status: StatusResult = serde_json::from_value(val)?;
                             print_status_result(&status);
                             Ok(())
@@ -265,7 +296,7 @@ fn main() -> Result<()> {
                     Command::Doctor => {
                         let res = (|| -> Result<()> {
                             let w = ensure_worker(&mut worker)?;
-                            let val = w.call(WorkerCommand::Doctor, progress_printer)?;
+                            let val = call_with_spinner(w, WorkerCommand::Doctor, "Running diagnostics...")?;
                             let doc: DoctorResult = serde_json::from_value(val)?;
                             print_doctor_result(&doc);
                             Ok(())
@@ -276,10 +307,11 @@ fn main() -> Result<()> {
                     }
                     Command::Unload => {
                         if let Some(w) = worker.as_mut() {
-                            match w.call(WorkerCommand::Unload, progress_printer) {
+                            match call_with_spinner(w, WorkerCommand::Unload, "Unloading model...") {
                                 Ok(_) => {
                                     prompt.active_model = None;
                                     prompt.active_device = None;
+                                    prompt.active_vram_mb = None;
                                     println!("\x1b[32m✓ Model unloaded and memory freed.\x1b[0m");
                                 }
                                 Err(e) => eprintln!("\x1b[1;31mUnload failed:\x1b[0m {e}"),

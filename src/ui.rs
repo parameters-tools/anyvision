@@ -1,15 +1,15 @@
 use std::borrow::Cow;
-use std::io::{self, Write};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
 
 use comfy_table::{presets::UTF8_FULL_CONDENSED, Cell, Color, ContentArrangement, Table};
 use crossterm::terminal;
+use dialoguer::{theme::ColorfulTheme, Select};
+use image::imageops::FilterType;
 use reedline::{
     Completer, Prompt, PromptEditMode, PromptHistorySearch, PromptHistorySearchStatus, Span,
     Suggestion,
 };
-
-use std::collections::HashMap;
-use std::path::{Path, PathBuf};
 
 use crate::protocol::{
     DoctorResult, HitResult, InspectResult, ListResult, LoadResult, ModelEntry, StatusResult,
@@ -62,6 +62,7 @@ pub fn print_help() {
 pub struct TwoLinePrompt {
     pub active_model: Option<String>,
     pub active_device: Option<String>,
+    pub active_vram_mb: Option<f64>,
 }
 
 impl Prompt for TwoLinePrompt {
@@ -78,7 +79,13 @@ impl Prompt for TwoLinePrompt {
     }
 
     fn render_prompt_right(&self) -> Cow<'_, str> {
-        Cow::Borrowed("")
+        match (&self.active_device, self.active_vram_mb) {
+            (Some(dev), Some(mb)) if dev == "cuda" => {
+                Cow::Owned(format!("\x1b[2mCUDA · {mb:.1} MB VRAM\x1b[0m"))
+            }
+            (Some(dev), _) => Cow::Owned(format!("\x1b[2m{}\x1b[0m", dev.to_uppercase())),
+            _ => Cow::Borrowed("\x1b[2mready\x1b[0m"),
+        }
     }
 
     fn render_prompt_indicator(&self, _edit_mode: PromptEditMode) -> Cow<'_, str> {
@@ -263,41 +270,26 @@ pub fn prompt_format_choice(info: &InspectResult) -> anyhow::Result<String> {
         println!("\x1b[1mGPU:\x1b[0m   None detected (will run on CPU/RAM)");
     }
 
-    let mut table = Table::new();
-    table
-        .load_preset(UTF8_FULL_CONDENSED)
-        .set_header(vec!["#", "Precision", "Est. VRAM", "Notes"]);
+    let items: Vec<String> = info
+        .formats
+        .iter()
+        .map(|fmt| {
+            let note = if fmt.supported { "" } else { " [unsupported on GPU]" };
+            format!(
+                "{:<4}  ~{:>6.1} MB VRAM  —  {}{}",
+                fmt.dtype, fmt.est_vram_mb, fmt.label, note
+            )
+        })
+        .collect();
 
-    for (idx, fmt) in info.formats.iter().enumerate() {
-        let status = if fmt.supported { "" } else { " (unsupported on this GPU)" };
-        table.add_row(vec![
-            format!("{}", idx + 1),
-            fmt.dtype.clone(),
-            format!("{:.1} MB", fmt.est_vram_mb),
-            format!("{}{}", fmt.label, status),
-        ]);
-    }
-    println!("{table}");
-    print!("Select format [1-{} or press Enter for fp16]: ", info.formats.len());
-    io::stdout().flush()?;
+    println!();
+    let selection = Select::with_theme(&ColorfulTheme::default())
+        .with_prompt("Select target precision (↑/↓ + Enter)")
+        .items(&items)
+        .default(0)
+        .interact()?;
 
-    let mut choice = String::new();
-    io::stdin().read_line(&mut choice)?;
-    let trimmed = choice.trim();
-
-    if trimmed.is_empty() {
-        return Ok("fp16".to_string());
-    }
-    if let Ok(num) = trimmed.parse::<usize>() {
-        if let Some(fmt) = info.formats.get(num.saturating_sub(1)) {
-            return Ok(fmt.dtype.clone());
-        }
-    }
-    if matches!(trimmed, "fp16" | "bf16" | "fp32") {
-        return Ok(trimmed.to_string());
-    }
-    println!("\x1b[33mUnrecognized choice '{}', defaulting to fp16.\x1b[0m", trimmed);
-    Ok("fp16".to_string())
+    Ok(info.formats[selection].dtype.clone())
 }
 
 pub fn print_load_result(res: &LoadResult) {
@@ -318,6 +310,26 @@ pub fn print_load_result(res: &LoadResult) {
     );
 }
 
+fn print_image_thumbnail(path: &str) {
+    let Ok(img) = image::open(path) else {
+        return;
+    };
+    let thumb = img.resize_exact(28, 14, FilterType::Triangle).to_rgb8();
+    let (w, h) = thumb.dimensions();
+    for y in (0..h).step_by(2) {
+        let mut line = String::from("  ");
+        for x in 0..w {
+            let top = thumb.get_pixel(x, y);
+            let bot = thumb.get_pixel(x, (y + 1).min(h - 1));
+            line.push_str(&format!(
+                "\x1b[38;2;{};{};{}m\x1b[48;2;{};{};{}m▀",
+                top[0], top[1], top[2], bot[0], bot[1], bot[2]
+            ));
+        }
+        println!("{line}\x1b[0m");
+    }
+}
+
 fn render_predictions_table(predictions: &[crate::protocol::Prediction]) {
     let mut table = Table::new();
     table
@@ -335,12 +347,19 @@ fn render_predictions_table(predictions: &[crate::protocol::Prediction]) {
         let pct = p.probability * 100.0;
         let filled = ((pct / 100.0) * 20.0).round() as usize;
         let bar = format!("{}{}", "█".repeat(filled), "░".repeat(20 - filled));
+        let bar_color = if pct >= 70.0 {
+            Color::Green
+        } else if pct >= 25.0 {
+            Color::Yellow
+        } else {
+            Color::DarkGrey
+        };
         table.add_row(vec![
-            format!("#{}", idx + 1),
-            p.id.to_string(),
-            p.label.clone(),
-            format!("{pct:6.2}%"),
-            bar,
+            Cell::new(format!("#{}", idx + 1)),
+            Cell::new(p.id.to_string()),
+            Cell::new(&p.label),
+            Cell::new(format!("{pct:6.2}%")).fg(bar_color),
+            Cell::new(bar).fg(bar_color),
         ]);
     }
     println!("{table}");
@@ -353,6 +372,7 @@ pub fn print_hit_result(res: &HitResult, compact: bool) {
                 "\n\x1b[1mInference:\x1b[0m {} \x1b[2m({} · {:.1} ms)\x1b[0m",
                 item.file_path, res.device, res.latency_ms
             );
+            print_image_thumbnail(&item.file_path);
             render_predictions_table(&item.predictions);
         }
         return;
@@ -457,11 +477,20 @@ pub fn print_status_result(res: &StatusResult) {
         println!("\x1b[2mNo model loaded.\x1b[0m");
     }
     if res.gpu.available {
+        let used = (res.gpu.total_mb - res.gpu.free_mb).max(0.0);
+        let ratio = if res.gpu.total_mb > 0.0 {
+            (used / res.gpu.total_mb).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let filled = (ratio * 16.0).round() as usize;
+        let bar = format!("{}{}", "█".repeat(filled), "░".repeat(16 - filled));
         println!(
-            "\x1b[1mGPU:\x1b[0m {} ({:.1} MB free / {:.1} MB total)",
+            "\x1b[1mGPU:\x1b[0m {} [{bar}] {:.1} / {:.1} MB used ({:.1} MB free)",
             res.gpu.name.as_deref().unwrap_or("CUDA"),
-            res.gpu.free_mb,
-            res.gpu.total_mb
+            used,
+            res.gpu.total_mb,
+            res.gpu.free_mb
         );
     } else {
         println!("\x1b[1mGPU:\x1b[0m None (CPU mode)");

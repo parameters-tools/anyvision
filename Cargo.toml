@@ -8,7 +8,10 @@ description = "Interactive CLI & orchestrator for Hugging Face vision models"
 anyhow = "1.0"
 comfy-table = "7.1"
 crossterm = "0.28"
+dialoguer = "0.11"
 dirs = "5.0"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
+indicatif = "0.17"
 reedline = "0.38"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
