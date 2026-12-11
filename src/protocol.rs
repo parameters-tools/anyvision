@@ -20,9 +20,11 @@ pub enum WorkerCommand<'a> {
     Hit {
         file_path: &'a str,
         top_n: usize,
+        recursive: bool,
     },
     List,
     Status,
+    Doctor,
     Unload,
     Shutdown,
 }
@@ -146,6 +148,21 @@ pub struct ModelEntry {
 pub struct ListResult {
     pub models: Vec<ModelEntry>,
     pub loaded_model: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[allow(dead_code)]
+pub struct DoctorResult {
+    pub python_executable: String,
+    pub python_version: String,
+    pub torch_version: String,
+    pub transformers_version: String,
+    pub huggingface_hub_version: String,
+    pub pillow_version: String,
+    pub cuda_available: bool,
+    pub gpu: GpuInfo,
+    pub registry_path: String,
+    pub pulled_models: usize,
 }
 
 #[derive(Debug, Deserialize)]

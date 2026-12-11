@@ -12,12 +12,12 @@ An interactive CLI & orchestrator for pulling, verifying, and running **Hugging 
 
 * **`/pull <HF_MODEL>`** — Pings Hugging Face Hub to verify weights and image-classification config (`id2label`), estimates VRAM for `fp16` / `bf16` / `fp32`, downloads the model, and registers it in `~/.anyvision/models.json`.
 * **`/load <model_name> [--dtype fp16|bf16|fp32]`** — Estimates model VRAM, compares against free GPU VRAM (`torch.cuda.mem_get_info()`), loads onto **CUDA** if it fits or falls back to **CPU RAM**, and runs a synthetic dummy-image smoke test before marking the model ready.
-* **`/hit <file_or_dir> [--n 5] [--json [out.json]]`** —
+* **`/hit <file_or_dir> [--n 5] [--compact] [--recursive|-r] [--json [out.json]]`** —
   * **Single image**: Prints top-`n` predictions (Rank, Class ID, Label, Probability, Confidence bar).
-  * **Directory batch**: Scans files, runs batched inference (`BATCH_SIZE = 16`), skips corrupted or unsupported files with warnings without crashing, and processes the rest.
+  * **Directory batch**: Scans files (optionally `--recursive`), runs batched inference (`BATCH_SIZE = 16`), skips corrupted or unsupported files with warnings without crashing, and supports `--compact` for a single summary table.
   * **`--json`**: Exports results to `anyvision_hit_<timestamp>.json` or a custom file path.
 * **`/list`** — Instantly lists locally pulled models from `~/.anyvision/models.json` without starting the Python worker.
-* **`/status`**, **`/unload`**, **`/help`**, **`/quit`** — Inspect active model/GPU state, free VRAM, or exit cleanly.
+* **`/doctor`**, **`/status`**, **`/unload`**, **`/help`**, **`/quit`** — Inspect Python/ML packages & GPU health, active model state, free VRAM, or exit cleanly.
 
 ---
 
@@ -52,8 +52,8 @@ cd anyvision
 uv venv --python 3.12 .venv
 uv pip install --python .venv/bin/python -e ./python
 
-# 2. Build the Rust CLI
-cargo build --release
+# 2. Build & install the global Rust CLI
+cargo install --path .
 ```
 
 *(Alternatively, set `ANYVISION_PYTHON=/path/to/python` if using an external environment with `anyvision-core` installed.)*

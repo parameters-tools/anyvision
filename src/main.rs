@@ -11,14 +11,17 @@ use reedline::{
 
 use std::collections::HashMap;
 
+use std::io::Write;
+
 use crate::commands::{parse_command, Command};
 use crate::protocol::{
-    HitResult, InspectResult, ListResult, LoadResult, ModelEntry, PullResult, StatusResult,
-    WorkerCommand,
+    DoctorResult, HitResult, InspectResult, ListResult, LoadResult, ModelEntry, PullResult,
+    StatusResult, WorkerCommand,
 };
 use crate::ui::{
-    print_banner, print_bottom_rule, print_help, print_hit_result, print_list_result,
-    print_load_result, print_status_result, prompt_format_choice, SlashCompleter, TwoLinePrompt,
+    print_banner, print_bottom_rule, print_doctor_result, print_help, print_hit_result,
+    print_list_result, print_load_result, print_status_result, prompt_format_choice,
+    SlashCompleter, TwoLinePrompt,
 };
 use crate::worker::WorkerClient;
 
@@ -63,6 +66,23 @@ fn ensure_worker(worker: &mut Option<WorkerClient>) -> Result<&mut WorkerClient>
 }
 
 fn progress_printer(stage: &str, msg: &str) {
+    if stage == "download_pct" {
+        let parts: Vec<&str> = msg.splitn(4, '|').collect();
+        if parts.len() == 4 {
+            let pct: usize = parts[0].parse().unwrap_or(0).min(100);
+            let filled = (pct * 24) / 100;
+            let bar = format!("{}{}", "█".repeat(filled), "░".repeat(24 - filled));
+            print!(
+                "\r  \x1b[36m[downloading]\x1b[0m [{bar}] {:3}% ({}/{} MB) {}   ",
+                pct, parts[1], parts[2], parts[3]
+            );
+            let _ = std::io::stdout().flush();
+            if pct >= 100 {
+                println!();
+            }
+            return;
+        }
+    }
     if stage == "warn" {
         println!("  \x1b[33m[{stage}]\x1b[0m {msg}");
     } else {
@@ -179,6 +199,8 @@ fn main() -> Result<()> {
                         file_path,
                         top_n,
                         json_out,
+                        compact,
+                        recursive,
                     } => {
                         let res = (|| -> Result<()> {
                             let w = ensure_worker(&mut worker)?;
@@ -186,11 +208,12 @@ fn main() -> Result<()> {
                                 WorkerCommand::Hit {
                                     file_path: &file_path,
                                     top_n,
+                                    recursive,
                                 },
                                 progress_printer,
                             )?;
                             let hit: HitResult = serde_json::from_value(val)?;
-                            print_hit_result(&hit);
+                            print_hit_result(&hit, compact);
 
                             if let Some(maybe_path) = json_out {
                                 let out_path = match maybe_path {
@@ -237,6 +260,18 @@ fn main() -> Result<()> {
                         })();
                         if let Err(e) = res {
                             eprintln!("\x1b[1;31mStatus failed:\x1b[0m {e}");
+                        }
+                    }
+                    Command::Doctor => {
+                        let res = (|| -> Result<()> {
+                            let w = ensure_worker(&mut worker)?;
+                            let val = w.call(WorkerCommand::Doctor, progress_printer)?;
+                            let doc: DoctorResult = serde_json::from_value(val)?;
+                            print_doctor_result(&doc);
+                            Ok(())
+                        })();
+                        if let Err(e) = res {
+                            eprintln!("\x1b[1;31mDoctor failed:\x1b[0m {e}");
                         }
                     }
                     Command::Unload => {

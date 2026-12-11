@@ -7,7 +7,16 @@ import sys
 import traceback
 from typing import Any
 
-from .hf_ops import STATE, get_list, get_status, hit_image, inspect_model, load_model, pull_model
+from .hf_ops import (
+    STATE,
+    get_doctor,
+    get_list,
+    get_status,
+    hit_image,
+    inspect_model,
+    load_model,
+    pull_model,
+)
 from .protocol import emit_error, emit_ok
 
 
@@ -28,12 +37,19 @@ def handle_request(req: dict[str, Any]) -> bool:
             data = load_model(req_id, str(req["model"]), req.get("dtype"))
             emit_ok(req_id, data)
         elif cmd == "hit":
-            data = hit_image(req_id, str(req["file_path"]), int(req.get("top_n", 5)))
+            data = hit_image(
+                req_id,
+                str(req["file_path"]),
+                int(req.get("top_n", 5)),
+                bool(req.get("recursive", False)),
+            )
             emit_ok(req_id, data)
         elif cmd == "list":
             emit_ok(req_id, get_list())
         elif cmd == "status":
             emit_ok(req_id, get_status())
+        elif cmd == "doctor":
+            emit_ok(req_id, get_doctor())
         elif cmd == "unload":
             was_loaded = STATE.unload()
             emit_ok(req_id, {"unloaded": was_loaded})

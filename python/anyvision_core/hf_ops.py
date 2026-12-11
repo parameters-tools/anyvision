@@ -4,18 +4,23 @@ from __future__ import annotations
 
 import gc
 import json
+import sys
 import time
 from pathlib import Path
 from typing import Any
 
+import huggingface_hub
+import PIL
 import torch
+import transformers
 from huggingface_hub import HfApi, hf_hub_download, snapshot_download
 from huggingface_hub.utils import HfHubHTTPError, RepositoryNotFoundError
 from PIL import Image
+from tqdm import tqdm as _BaseTqdm
 from transformers import AutoImageProcessor, AutoModelForImageClassification
 
 from .protocol import emit_progress
-from .registry import list_models, resolve_model, save_model_entry
+from .registry import REGISTRY_PATH, list_models, resolve_model, save_model_entry
 
 DTYPE_MAP: dict[str, torch.dtype] = {
     "fp16": torch.float16,
@@ -161,6 +166,35 @@ def inspect_model(req_id: int, model_id: str) -> dict[str, Any]:
     }
 
 
+def _make_tqdm_class(req_id: int) -> type[_BaseTqdm]:
+    """Create a silent tqdm subclass that emits throttled NDJSON progress events."""
+
+    class _NdjsonTqdm(_BaseTqdm):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            kwargs["disable"] = False
+            kwargs["file"] = None
+            super().__init__(*args, **kwargs)
+            self._last_emit = 0.0
+
+        def display(self, msg: str | None = None, pos: int | None = None) -> None:
+            # Suppress terminal output so stdout stays pure NDJSON
+            pass
+
+        def update(self, n: float | None = 1) -> bool | None:
+            res = super().update(n)
+            now = time.monotonic()
+            if self.total and self.total > 0 and (now - self._last_emit >= 0.25 or self.n >= self.total):
+                self._last_emit = now
+                pct = min(100, int((self.n / self.total) * 100))
+                done_mb = _format_mb(self.n)
+                total_mb = _format_mb(self.total)
+                desc = (self.desc or "downloading").strip()
+                emit_progress(req_id, "download_pct", f"{pct}|{done_mb}|{total_mb}|{desc}")
+            return res
+
+    return _NdjsonTqdm
+
+
 def pull_model(req_id: int, model_id: str, dtype: str = "fp16") -> dict[str, Any]:
     """Download model weights + configs from Hugging Face Hub and register locally."""
     if dtype not in DTYPE_MAP:
@@ -181,6 +215,7 @@ def pull_model(req_id: int, model_id: str, dtype: str = "fp16") -> dict[str, Any
     local_path = snapshot_download(
         repo_id=model_id,
         allow_patterns=allow_patterns,
+        tqdm_class=_make_tqdm_class(req_id),
     )
 
     entry = {
@@ -347,7 +382,9 @@ def _infer_batch(images: list[Image.Image], top_n: int) -> list[list[dict[str, A
     return batch_predictions
 
 
-def hit_image(req_id: int, file_path: str, top_n: int = 5) -> dict[str, Any]:
+def hit_image(
+    req_id: int, file_path: str, top_n: int = 5, recursive: bool = False
+) -> dict[str, Any]:
     """Run image classification inference on a single image file or a directory batch."""
     if STATE.model is None or STATE.processor is None:
         raise ValueError("No model is currently loaded. Run `/load <model_name>` first.")
@@ -378,9 +415,16 @@ def hit_image(req_id: int, file_path: str, top_n: int = 5) -> dict[str, Any]:
     if not resolved.is_dir():
         raise ValueError(f"Path is neither a regular file nor a directory: '{resolved}'")
 
-    candidates = sorted(
-        p for p in resolved.iterdir() if p.is_file() and not p.name.startswith(".")
-    )
+    if recursive:
+        candidates = sorted(
+            p
+            for p in resolved.rglob("*")
+            if p.is_file() and not any(part.startswith(".") for part in p.relative_to(resolved).parts)
+        )
+    else:
+        candidates = sorted(
+            p for p in resolved.iterdir() if p.is_file() and not p.name.startswith(".")
+        )
     if not candidates:
         raise ValueError(f"No files found in directory: '{resolved}'")
 
@@ -450,4 +494,19 @@ def get_status() -> dict[str, Any]:
         "num_labels": STATE.num_labels,
         "smoke_latency_ms": STATE.smoke_latency_ms,
         "gpu": _gpu_info(),
+    }
+
+
+def get_doctor() -> dict[str, Any]:
+    return {
+        "python_executable": sys.executable,
+        "python_version": sys.version.split()[0],
+        "torch_version": torch.__version__,
+        "transformers_version": transformers.__version__,
+        "huggingface_hub_version": huggingface_hub.__version__,
+        "pillow_version": PIL.__version__,
+        "cuda_available": bool(torch.cuda.is_available()),
+        "gpu": _gpu_info(),
+        "registry_path": str(REGISTRY_PATH),
+        "pulled_models": len(list_models()),
     }

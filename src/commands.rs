@@ -13,9 +13,12 @@ pub enum Command {
         file_path: String,
         top_n: usize,
         json_out: Option<Option<String>>,
+        compact: bool,
+        recursive: bool,
     },
     List,
     Status,
+    Doctor,
     Unload,
     Help,
     Quit,
@@ -107,11 +110,13 @@ pub fn parse_command(input: &str) -> Result<Option<Command>> {
         }
         "/hit" => {
             if args.is_empty() {
-                bail!("Usage: /hit <file_or_dir> [--n 5] [--json [out.json]]");
+                bail!("Usage: /hit <file_or_dir> [--n 5] [--compact] [--recursive|-r] [--json [out.json]]");
             }
             let file_path = args[0].clone();
             let mut top_n: usize = 5;
             let mut json_out: Option<Option<String>> = None;
+            let mut compact = false;
+            let mut recursive = false;
             let mut i = 1;
             while i < args.len() {
                 if args[i] == "--n" || args[i] == "-n" {
@@ -125,6 +130,12 @@ pub fn parse_command(input: &str) -> Result<Option<Command>> {
                         bail!("--n must be at least 1.");
                     }
                     i += 2;
+                } else if args[i] == "--compact" {
+                    compact = true;
+                    i += 1;
+                } else if args[i] == "--recursive" || args[i] == "-r" {
+                    recursive = true;
+                    i += 1;
                 } else if args[i] == "--json" {
                     if let Some(next) = args.get(i + 1) {
                         if !next.starts_with('-') {
@@ -143,10 +154,13 @@ pub fn parse_command(input: &str) -> Result<Option<Command>> {
                 file_path,
                 top_n,
                 json_out,
+                compact,
+                recursive,
             }))
         }
         "/list" => Ok(Some(Command::List)),
         "/status" => Ok(Some(Command::Status)),
+        "/doctor" => Ok(Some(Command::Doctor)),
         "/unload" => Ok(Some(Command::Unload)),
         "/help" => Ok(Some(Command::Help)),
         "/quit" | "/exit" => Ok(Some(Command::Quit)),
@@ -187,6 +201,8 @@ mod tests {
                 file_path: "/tmp/my cat.jpg".into(),
                 top_n: 3,
                 json_out: None,
+                compact: false,
+                recursive: false,
             })
         );
     }
@@ -194,21 +210,30 @@ mod tests {
     #[test]
     fn parses_hit_with_json_auto_and_explicit() {
         assert_eq!(
-            parse_command("/hit ./imgs --json").unwrap(),
+            parse_command("/hit ./imgs --json --compact -r").unwrap(),
             Some(Command::Hit {
                 file_path: "./imgs".into(),
                 top_n: 5,
                 json_out: Some(None),
+                compact: true,
+                recursive: true,
             })
         );
         assert_eq!(
-            parse_command("/hit ./imgs --json out.json --n 3").unwrap(),
+            parse_command("/hit ./imgs --json out.json --n 3 --recursive").unwrap(),
             Some(Command::Hit {
                 file_path: "./imgs".into(),
                 top_n: 3,
                 json_out: Some(Some("out.json".into())),
+                compact: false,
+                recursive: true,
             })
         );
+    }
+
+    #[test]
+    fn parses_doctor() {
+        assert_eq!(parse_command("/doctor").unwrap(), Some(Command::Doctor));
     }
 
     #[test]

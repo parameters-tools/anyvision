@@ -8,14 +8,20 @@ use reedline::{
     Suggestion,
 };
 
-use crate::protocol::{HitResult, InspectResult, ListResult, LoadResult, StatusResult};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use crate::protocol::{
+    DoctorResult, HitResult, InspectResult, ListResult, LoadResult, ModelEntry, StatusResult,
+};
 
 const COMMANDS: &[(&str, &str)] = &[
     ("/pull", "Inspect & download an image-classification model from Hugging Face"),
     ("/load", "Check VRAM, load model onto GPU/RAM, and run smoke test"),
-    ("/hit", "Run classification on an image or directory (/hit <path> --n 5 --json [file])"),
+    ("/hit", "Run classification on an image or directory (/hit <path> --n 5 --compact -r --json [file])"),
     ("/list", "List locally pulled models"),
     ("/status", "Show currently loaded model and GPU/VRAM status"),
+    ("/doctor", "Check Python worker, ML packages, GPU/CUDA, and local registry"),
     ("/unload", "Unload the active model and free VRAM"),
     ("/help", "Show available commands"),
     ("/quit", "Exit anyvision"),
@@ -97,11 +103,133 @@ impl Prompt for TwoLinePrompt {
 
 pub struct SlashCompleter;
 
+fn complete_models(partial: &str, start: usize, pos: usize) -> Vec<Suggestion> {
+    #[derive(serde::Deserialize, Default)]
+    struct RegistryFile {
+        #[serde(default)]
+        models: HashMap<String, ModelEntry>,
+    }
+    let Some(home) = dirs::home_dir() else {
+        return Vec::new();
+    };
+    let path = home.join(".anyvision").join("models.json");
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let parsed: RegistryFile = serde_json::from_str(&raw).unwrap_or_default();
+    let mut out = Vec::new();
+    for m in parsed.models.values() {
+        let label = format!("{} ({} · {})", m.model_id, m.dtype, m.num_labels);
+        if m.alias.starts_with(partial) {
+            out.push(Suggestion {
+                value: m.alias.clone(),
+                description: Some(label.clone()),
+                style: None,
+                extra: None,
+                span: Span::new(start, pos),
+                append_whitespace: true,
+            });
+        } else if m.model_id.starts_with(partial) {
+            out.push(Suggestion {
+                value: m.model_id.clone(),
+                description: Some(label),
+                style: None,
+                extra: None,
+                span: Span::new(start, pos),
+                append_whitespace: true,
+            });
+        }
+    }
+    out.sort_by(|a, b| a.value.cmp(&b.value));
+    out
+}
+
+fn complete_paths(partial: &str, start: usize, pos: usize) -> Vec<Suggestion> {
+    let trimmed = partial.trim_start_matches(['"', '\'']);
+    let (expanded, had_tilde) = if let Some(rest) = trimmed.strip_prefix("~/") {
+        if let Some(home) = dirs::home_dir() {
+            (home.join(rest).to_string_lossy().into_owned(), true)
+        } else {
+            (trimmed.to_string(), false)
+        }
+    } else if trimmed == "~" {
+        if let Some(home) = dirs::home_dir() {
+            (format!("{}/", home.display()), true)
+        } else {
+            (trimmed.to_string(), false)
+        }
+    } else {
+        (trimmed.to_string(), false)
+    };
+
+    let (dir_to_read, file_prefix, dir_display_prefix) = if expanded.ends_with('/') || expanded.is_empty() {
+        let d = if expanded.is_empty() { "." } else { expanded.as_str() };
+        let disp = if trimmed.is_empty() { "" } else { trimmed };
+        (PathBuf::from(d), "", disp.to_string())
+    } else {
+        let p = Path::new(&expanded);
+        let parent = p.parent().filter(|par| !par.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        let disp_parent = match trimmed.rfind('/') {
+            Some(idx) => trimmed[..=idx].to_string(),
+            None => String::new(),
+        };
+        (parent.to_path_buf(), fname, disp_parent)
+    };
+
+    let Ok(entries) = std::fs::read_dir(&dir_to_read) else {
+        return Vec::new();
+    };
+
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') && !file_prefix.starts_with('.') {
+            continue;
+        }
+        if !name.starts_with(file_prefix) {
+            continue;
+        }
+        let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+        let suffix = if is_dir { "/" } else { "" };
+        let mut val = format!("{dir_display_prefix}{name}{suffix}");
+        if val.contains(' ') {
+            val = format!("\"{val}\"");
+        } else if !had_tilde && val.is_empty() {
+            val = name;
+        }
+        out.push(Suggestion {
+            value: val,
+            description: Some(if is_dir { "directory" } else { "file" }.to_string()),
+            style: None,
+            extra: None,
+            span: Span::new(start, pos),
+            append_whitespace: !is_dir,
+        });
+    }
+    out.sort_by(|a, b| a.value.cmp(&b.value));
+    out
+}
+
 impl Completer for SlashCompleter {
     fn complete(&mut self, line: &str, pos: usize) -> Vec<Suggestion> {
         let prefix = &line[..pos];
-        if !prefix.starts_with('/') || prefix.contains(' ') {
+        if !prefix.starts_with('/') {
             return Vec::new();
+        }
+        if let Some(space_idx) = prefix.find(' ') {
+            let cmd = &prefix[..space_idx];
+            let rest = &prefix[space_idx + 1..];
+            // Complete only the first positional argument (not flags)
+            if rest.contains(' ') && !rest.starts_with('"') && !rest.starts_with('\'') {
+                return Vec::new();
+            }
+            let arg_start = space_idx + 1;
+            return match cmd {
+                "/load" => complete_models(rest, arg_start, pos),
+                "/hit" => complete_paths(rest, arg_start, pos),
+                _ => Vec::new(),
+            };
         }
         COMMANDS
             .iter()
@@ -218,7 +346,7 @@ fn render_predictions_table(predictions: &[crate::protocol::Prediction]) {
     println!("{table}");
 }
 
-pub fn print_hit_result(res: &HitResult) {
+pub fn print_hit_result(res: &HitResult, compact: bool) {
     if !res.is_batch {
         if let Some(item) = res.results.first() {
             println!(
@@ -239,19 +367,48 @@ pub fn print_hit_result(res: &HitResult) {
         res.latency_ms
     );
 
-    for item in &res.results {
-        let name = std::path::Path::new(&item.file_path)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or(&item.file_path);
-        println!("\n\x1b[1;36m▸ {name}\x1b[0m \x1b[2m({})\x1b[0m", item.file_path);
-        render_predictions_table(&item.predictions);
+    if compact && !res.results.is_empty() {
+        let mut table = Table::new();
+        table
+            .load_preset(UTF8_FULL_CONDENSED)
+            .set_content_arrangement(ContentArrangement::Dynamic)
+            .set_header(vec![
+                Cell::new("File").fg(Color::Cyan),
+                Cell::new("Class ID").fg(Color::Cyan),
+                Cell::new("Top-1 Label").fg(Color::Cyan),
+                Cell::new("Confidence").fg(Color::Cyan),
+            ]);
+
+        for item in &res.results {
+            let name = Path::new(&item.file_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&item.file_path);
+            if let Some(top) = item.predictions.first() {
+                table.add_row(vec![
+                    name.to_string(),
+                    top.id.to_string(),
+                    top.label.clone(),
+                    format!("{:6.2}%", top.probability * 100.0),
+                ]);
+            }
+        }
+        println!("{table}");
+    } else {
+        for item in &res.results {
+            let name = Path::new(&item.file_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or(&item.file_path);
+            println!("\n\x1b[1;36m▸ {name}\x1b[0m \x1b[2m({})\x1b[0m", item.file_path);
+            render_predictions_table(&item.predictions);
+        }
     }
 
     if !res.skipped.is_empty() {
         println!("\n\x1b[1;33mSkipped {} unsupported/corrupted file(s):\x1b[0m", res.skipped.len());
         for s in &res.skipped {
-            let name = std::path::Path::new(&s.file_path)
+            let name = Path::new(&s.file_path)
                 .file_name()
                 .and_then(|v| v.to_str())
                 .unwrap_or(&s.file_path);
@@ -309,4 +466,38 @@ pub fn print_status_result(res: &StatusResult) {
     } else {
         println!("\x1b[1mGPU:\x1b[0m None (CPU mode)");
     }
+}
+
+pub fn print_doctor_result(res: &DoctorResult) {
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_FULL_CONDENSED)
+        .set_content_arrangement(ContentArrangement::Dynamic)
+        .set_header(vec![
+            Cell::new("Check").fg(Color::Cyan),
+            Cell::new("Value").fg(Color::Cyan),
+        ]);
+
+    table.add_row(vec!["Python", &format!("{} ({})", res.python_version, res.python_executable)]);
+    table.add_row(vec!["PyTorch", &res.torch_version]);
+    table.add_row(vec!["Transformers", &res.transformers_version]);
+    table.add_row(vec!["HF Hub", &res.huggingface_hub_version]);
+    table.add_row(vec!["Pillow", &res.pillow_version]);
+    let gpu_str = if res.gpu.available {
+        format!(
+            "{} ({:.1} / {:.1} MB free, bf16={})",
+            res.gpu.name.as_deref().unwrap_or("CUDA"),
+            res.gpu.free_mb,
+            res.gpu.total_mb,
+            res.gpu.bf16_supported
+        )
+    } else {
+        "None (CPU mode)".to_string()
+    };
+    table.add_row(vec!["CUDA / GPU", &gpu_str]);
+    table.add_row(vec![
+        "Registry",
+        &format!("{} ({} pulled)", res.registry_path, res.pulled_models),
+    ]);
+    println!("{table}");
 }
