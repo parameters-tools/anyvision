@@ -1,0 +1,16 @@
+# Rust
+/target/
+**/*.rs.bk
+
+# Python
+/.venv/
+**/__pycache__/
+*.py[cod]
+*$py.class
+python/*.egg-info/
+python/build/
+python/dist/
+
+# Generated output & OS files
+anyvision_hit_*.json
+.DS_Store
