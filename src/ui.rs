@@ -2,7 +2,11 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-use comfy_table::{presets::UTF8_FULL, Cell, Color, ContentArrangement, Table};
+use comfy_table::{
+    modifiers::{UTF8_ROUND_CORNERS, UTF8_SOLID_INNER_BORDERS},
+    presets::UTF8_FULL,
+    Cell, Color, ContentArrangement, Table,
+};
 use crossterm::terminal;
 use dialoguer::{theme::ColorfulTheme, Select};
 use image::imageops::FilterType;
@@ -29,13 +33,22 @@ const COMMANDS: &[(&str, &str)] = &[
 ];
 
 pub fn term_rule() -> String {
-    let width = terminal::size().map(|(w, _)| w as usize).unwrap_or(80);
-    let len = width.clamp(40, 100);
-    "─".repeat(len)
+    let width = terminal::size().map(|(w, _)| w as usize).unwrap_or(80).max(20);
+    "─".repeat(width)
 }
 
 pub fn print_bottom_rule() {
-    println!("\x1b[38;5;240m{}\x1b[0m", term_rule());
+    println!("\x1b[38;5;240m{}\x1b[0m\n", term_rule());
+}
+
+fn styled_table() -> Table {
+    let mut table = Table::new();
+    table
+        .load_preset(UTF8_FULL)
+        .apply_modifier(UTF8_ROUND_CORNERS)
+        .apply_modifier(UTF8_SOLID_INNER_BORDERS)
+        .set_content_arrangement(ContentArrangement::Dynamic);
+    table
 }
 
 pub fn print_banner() {
@@ -44,18 +57,15 @@ pub fn print_banner() {
 }
 
 pub fn print_help() {
-    let mut table = Table::new();
-    table
-        .load_preset(UTF8_FULL)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(vec![
-            Cell::new("Command").fg(Color::Cyan),
-            Cell::new("Description").fg(Color::Cyan),
-        ]);
+    let mut table = styled_table();
+    table.set_header(vec![
+        Cell::new("Command").fg(Color::Cyan),
+        Cell::new("Description").fg(Color::Cyan),
+    ]);
     for (cmd, desc) in COMMANDS {
         table.add_row(vec![*cmd, *desc]);
     }
-    println!("{table}");
+    println!("{table}\n");
 }
 
 /// Prompt that draws a horizontal line above the input line; combined with `print_bottom_rule()`
@@ -69,24 +79,24 @@ pub struct TwoLinePrompt {
 impl Prompt for TwoLinePrompt {
     fn render_prompt_left(&self) -> Cow<'_, str> {
         let rule = term_rule();
-        let tag = match (&self.active_model, &self.active_device) {
-            (Some(m), Some(d)) => {
+        let tag = match (&self.active_model, &self.active_device, self.active_vram_mb) {
+            (Some(m), Some(d), Some(mb)) if d == "cuda" => {
+                let short = m.split('/').next_back().unwrap_or(m);
+                format!(" \x1b[2m[\x1b[32m{short}\x1b[0m\x1b[2m · cuda · {mb:.0} MB]\x1b[0m")
+            }
+            (Some(m), Some(d), _) => {
                 let short = m.split('/').next_back().unwrap_or(m);
                 format!(" \x1b[2m[\x1b[32m{short}\x1b[0m\x1b[2m · {d}]\x1b[0m")
             }
             _ => String::new(),
         };
-        Cow::Owned(format!("\x1b[38;5;240m{rule}\x1b[0m\n\x1b[1;36manyvision\x1b[0m{tag} \x1b[1;35m❯\x1b[0m "))
+        Cow::Owned(format!(
+            "\n\x1b[38;5;240m{rule}\x1b[0m\n\x1b[1;36manyvision\x1b[0m{tag} \x1b[1;35m❯\x1b[0m "
+        ))
     }
 
     fn render_prompt_right(&self) -> Cow<'_, str> {
-        match (&self.active_device, self.active_vram_mb) {
-            (Some(dev), Some(mb)) if dev == "cuda" => {
-                Cow::Owned(format!("\x1b[2mCUDA · {mb:.1} MB VRAM\x1b[0m"))
-            }
-            (Some(dev), _) => Cow::Owned(format!("\x1b[2m{}\x1b[0m", dev.to_uppercase())),
-            _ => Cow::Borrowed("\x1b[2mready\x1b[0m"),
-        }
+        Cow::Borrowed("")
     }
 
     fn render_prompt_indicator(&self, _edit_mode: PromptEditMode) -> Cow<'_, str> {
@@ -332,22 +342,19 @@ fn print_image_thumbnail(path: &str) {
 }
 
 fn render_predictions_table(predictions: &[crate::protocol::Prediction]) {
-    let mut table = Table::new();
-    table
-        .load_preset(UTF8_FULL)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(vec![
-            Cell::new("Rank").fg(Color::Cyan),
-            Cell::new("Class ID").fg(Color::Cyan),
-            Cell::new("Label").fg(Color::Cyan),
-            Cell::new("Probability").fg(Color::Cyan),
-            Cell::new("Confidence").fg(Color::Cyan),
-        ]);
+    let mut table = styled_table();
+    table.set_header(vec![
+        Cell::new("Rank").fg(Color::Cyan),
+        Cell::new("Class ID").fg(Color::Cyan),
+        Cell::new("Label").fg(Color::Cyan),
+        Cell::new("Probability").fg(Color::Cyan),
+        Cell::new("Confidence").fg(Color::Cyan),
+    ]);
 
     for (idx, p) in predictions.iter().enumerate() {
         let pct = p.probability * 100.0;
-        let filled = ((pct / 100.0) * 20.0).round() as usize;
-        let bar = format!("{}{}", "█".repeat(filled), "░".repeat(20 - filled));
+        let filled = ((pct / 100.0) * 18.0).round() as usize;
+        let bar = format!("{}{}", "━".repeat(filled), "─".repeat(18 - filled));
         let bar_color = if pct >= 70.0 {
             Color::Green
         } else if pct >= 25.0 {
@@ -389,16 +396,13 @@ pub fn print_hit_result(res: &HitResult, compact: bool) {
     );
 
     if compact && !res.results.is_empty() {
-        let mut table = Table::new();
-        table
-            .load_preset(UTF8_FULL)
-            .set_content_arrangement(ContentArrangement::Dynamic)
-            .set_header(vec![
-                Cell::new("File").fg(Color::Cyan),
-                Cell::new("Class ID").fg(Color::Cyan),
-                Cell::new("Top-1 Label").fg(Color::Cyan),
-                Cell::new("Confidence").fg(Color::Cyan),
-            ]);
+        let mut table = styled_table();
+        table.set_header(vec![
+            Cell::new("File").fg(Color::Cyan),
+            Cell::new("Class ID").fg(Color::Cyan),
+            Cell::new("Top-1 Label").fg(Color::Cyan),
+            Cell::new("Confidence").fg(Color::Cyan),
+        ]);
 
         for item in &res.results {
             let name = Path::new(&item.file_path)
@@ -444,10 +448,15 @@ pub fn print_list_result(res: &ListResult) {
         return;
     }
 
-    let mut table = Table::new();
-    table
-        .load_preset(UTF8_FULL)
-        .set_header(vec!["Status", "Model ID", "Alias", "Dtype", "Labels", "Size"]);
+    let mut table = styled_table();
+    table.set_header(vec![
+        Cell::new("Status").fg(Color::Cyan),
+        Cell::new("Model ID").fg(Color::Cyan),
+        Cell::new("Alias").fg(Color::Cyan),
+        Cell::new("Dtype").fg(Color::Cyan),
+        Cell::new("Labels").fg(Color::Cyan),
+        Cell::new("Size").fg(Color::Cyan),
+    ]);
 
     for m in &res.models {
         let active = res.loaded_model.as_deref() == Some(m.model_id.as_str());
@@ -485,7 +494,7 @@ pub fn print_status_result(res: &StatusResult) {
             0.0
         };
         let filled = (ratio * 16.0).round() as usize;
-        let bar = format!("{}{}", "█".repeat(filled), "░".repeat(16 - filled));
+        let bar = format!("{}{}", "━".repeat(filled), "─".repeat(16 - filled));
         println!(
             "\x1b[1mGPU:\x1b[0m {} [{bar}] {:.1} / {:.1} MB used ({:.1} MB free)",
             res.gpu.name.as_deref().unwrap_or("CUDA"),
@@ -499,14 +508,11 @@ pub fn print_status_result(res: &StatusResult) {
 }
 
 pub fn print_doctor_result(res: &DoctorResult) {
-    let mut table = Table::new();
-    table
-        .load_preset(UTF8_FULL)
-        .set_content_arrangement(ContentArrangement::Dynamic)
-        .set_header(vec![
-            Cell::new("Check").fg(Color::Cyan),
-            Cell::new("Value").fg(Color::Cyan),
-        ]);
+    let mut table = styled_table();
+    table.set_header(vec![
+        Cell::new("Check").fg(Color::Cyan),
+        Cell::new("Value").fg(Color::Cyan),
+    ]);
 
     table.add_row(vec!["Python", &format!("{} ({})", res.python_version, res.python_executable)]);
     table.add_row(vec!["PyTorch", &res.torch_version]);
